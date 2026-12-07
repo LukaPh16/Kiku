@@ -1,9 +1,10 @@
 """gmail: check and read Gmail in Firefox through the browser bridge (no Gmail API). READ ONLY.
 
-  "did Ana email me"     -> Gmail search box: visibly type from:ana, Enter -> read the result rows
-                            (sender, subject, date, snippet, rects), highlighting each row while Kiku
-                            says it -> rows kept in ctx.focus["emails"]
-  "check my email"       -> the same for the inbox
+  "did Ana email me" / "read emails from Ana"
+                         -> Gmail search box: visibly type from:ana, Enter -> parse the result rows
+                            (sender, subject, date, snippet, rects) into ctx.focus["emails"], leave them
+                            on screen and only say the count: "I found 7 emails from Ana. Which one ..."
+  "check my email"       -> the inbox: reads the newest rows, highlighting each row while Kiku says it
   "read the second one" / "read the email from Ana"
                          -> icon to the row -> click -> extract the body: short -> read out,
                             long -> line scan while the LLM summarizes ("Ana is asking about ...")
@@ -242,6 +243,19 @@ def list_lines(emails, contact=None, max_n=None):
         s = f"{lead}{who}{what}."
         lines.append(s[0].upper() + s[1:])
     return intro + ":", lines
+
+
+def found_line(emails, contact):
+    """What to say after a search for a contact: the count and a question, no rows read out."""
+    n = len(emails)
+    if n == 0:
+        return list_lines(emails, contact)[0]
+    one_sender = len({e["sender"].lower() for e in emails}) == 1 and emails[0]["sender"]
+    name = one_sender or " ".join(w.capitalize() for w in contact.split())
+    if n == 1:
+        return f"I found one email from {name}. Say read the first one to open it."
+    count = f"{n} emails" if n < 50 else "at least 50 emails"
+    return f"I found {count} from {name}. Which one should I read?"
 
 
 # ---- browser ----
@@ -568,7 +582,9 @@ def _guard(fn):
             _shell.clear_highlight()
 
 
-@register("check_email", "Check the inbox, optionally for emails from one contact",
+@register("check_email", "Check the inbox (reads out the newest emails), or with a contact: only search "
+                         "Gmail for emails from that contact, leave the results on screen and say how many "
+                         "there are (no email is read)",
           {"contact": {"type": "string", "required": False}})
 def check_email(ctx, contact=None):
     def run():
@@ -576,6 +592,12 @@ def check_email(ctx, contact=None):
         if msg:
             return msg
         emails = _list(ctx, contact)
+        if contact:   # search only: results stay on screen, rows stay in ctx.focus for "read the second one"
+            text = found_line(emails, contact)
+            if _say is None:
+                return text
+            _speak(text)
+            return Spoken(text)
         intro, lines = list_lines(emails, contact)
         text = " ".join([intro, *lines]) if lines else intro
         if _say is None:   # no voice to pace it: show each row briefly, then return the text

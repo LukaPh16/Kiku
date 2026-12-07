@@ -115,10 +115,23 @@ def test_list_lines():
     assert intro == "9 emails from Ana. The newest 5:", intro
 
 
+def test_found_line():
+    assert gmail.found_line(EMAILS[:2], "ana") == "I found 2 emails from Ana Kowalski. Which one should I read?"
+    assert gmail.found_line(EMAILS, "ana") == "I found 3 emails from Ana. Which one should I read?"
+    assert gmail.found_line(EMAILS[:1], "ana") == "I found one email from Ana Kowalski. Say read the first one to open it."
+    assert gmail.found_line(EMAILS * 20, "ana").startswith("I found at least 50 emails from Ana.")
+    assert gmail.found_line([], "john smith") == "I don't see any emails from John Smith."
+
+
 ROUTES = [
     ("Did Ana email me?", ("check_email", {"contact": "ana"})),
     ("Check my email.", ("check_email", {})),
     ("Read the email from Ana.", ("read_email", {"sender": "ana"})),
+    ("Read emails from Ana.", ("check_email", {"contact": "ana"})),
+    ("read my emails from John", ("check_email", {"contact": "john"})),
+    ("show me emails from Ana", ("check_email", {"contact": "ana"})),
+    ("read Ana's emails", ("check_email", {"contact": "ana"})),
+    ("read Ana's latest email", ("read_email", {"sender": "ana"})),
     ("open Ana's email", ("read_email", {"sender": "ana"})),
     ("read the latest email from john smith", ("read_email", {"sender": "john smith"})),
     ("Read the second email.", ("read_email", {"n": 2})),
@@ -362,12 +375,13 @@ def test_check_email_from_contact():
     ctx = Context()
     reply = gmail.check_email(ctx, "ana")
     assert isinstance(reply, Spoken), reply
-    assert said == ["2 emails from Ana Kowalski:", "First, Lunch on Friday, at 4:12 PM.",
-                    "Second, Budget, on November 1."], said
+    # search only: one line with the count, no row read out, no row pointed at
+    assert said == ["I found 2 emails from Ana Kowalski. Which one should I read?"], said
+    assert not any("Lunch on Friday" in x or "Budget" in x for x in said), said
     assert [x for k, x in actions.log if k in ("key", "type")] == ["ctrl+a", "from:ana", "enter"], actions.log
-    assert [e["subject"] for e in ctx.focus["emails"]] == ["Lunch on Friday", "Budget"]
+    assert [e["subject"] for e in ctx.focus["emails"]] == ["Lunch on Friday", "Budget"]   # "read the second one"
     hl = [a for n, a in shell.calls if n == "highlight_rect"]
-    assert (0, 200, 1000, 36) in hl and (0, 240, 1000, 36) in hl, hl   # each row highlighted as it's said
+    assert (0, 200, 1000, 36) not in hl and (0, 240, 1000, 36) not in hl, hl     # no row highlighted
     assert shell.calls[-1][0] == "clear_highlight"
     assert_read_only(page, actions)
 
@@ -376,7 +390,7 @@ def test_check_email_without_voice_and_broken_selectors():
     page, shell, actions, llm, said = setup(say=False, fields_ok=False, box_sel_ok=False)
     ctx = Context()
     reply = gmail.check_email(ctx, "ana")
-    assert not isinstance(reply, Spoken) and reply.startswith("2 emails from Ana Kowalski: First, Lunch on Friday")
+    assert not isinstance(reply, Spoken) and reply == "I found 2 emails from Ana Kowalski. Which one should I read?"
     assert ctx.focus["emails"][1]["snippet"] == "We need to plan"            # parsed from the row text
     assert_read_only(page, actions)
 
@@ -389,7 +403,8 @@ def test_no_results_and_inbox():
     page.url = BASE + "#inbox"
     said.clear()
     gmail.check_email(ctx, None)
-    assert said == ["Your newest email:", "From Bob Stone: Invoice, on October 30."], said
+    assert said == ["Your newest email:", "From Bob Stone: Invoice, on October 30."], said   # inbox unchanged
+    assert any(n == "highlight_rect" for n, _ in shell.calls)                               # rows still pointed at
 
 
 def test_focus_guard():
@@ -480,6 +495,7 @@ def test_abort_while_speaking():
 
 if __name__ == "__main__":
     tests = [test_urls_and_query, test_parse_row, test_clean_body, test_pick_email, test_dates, test_list_lines,
+             test_found_line,
              test_router_rules, test_check_email_from_contact, test_check_email_without_voice_and_broken_selectors,
              test_no_results_and_inbox, test_focus_guard, test_read_short_and_back, test_read_long_summarizes,
              test_read_by_sender_without_list_and_real_click, test_gmail_tab_never_replaces_the_page,

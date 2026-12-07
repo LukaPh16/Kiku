@@ -53,6 +53,15 @@ CASES = [
     ("Check my email.", call("check_email")),
     ("check my inbox please", call("check_email")),
     ("Do I have any new emails?", call("check_email")),
+    # plural "read emails from X": search only (check_email); singular opens the newest (read_email)
+    ("Read emails from Ana.", call("check_email", contact="ana")),
+    ("read my emails from John", call("check_email", contact="john")),
+    ("Show me emails from Ana.", call("check_email", contact="ana")),
+    ("read all my emails from john smith", call("check_email", contact="john smith")),
+    ("Read Ana's emails.", call("check_email", contact="ana")),
+    ("Read the email from Ana.", call("read_email", sender="ana")),
+    ("read Ana's latest email", call("read_email", sender="ana")),
+    ("Open Ana's email.", call("read_email", sender="ana")),
     # read nth email
     ("Read the second email.", call("read_email", n=2)),
     ("read my latest email", call("read_email", n=1)),

@@ -200,6 +200,11 @@ RULES = [
     (r"(?:check|show|list)(?: me)? (?:my )?(?:new )?(?:" + _EMAILWORD + r"|inbox)(?: from (?P<c>.+))?",
      _check_email),
     (r"(?:do i have|have i got) (?:any )?(?:new )?" + _EMAILWORD + r"(?: from (?P<c>.+))?", _check_email),
+    # plural "read (my) emails from X" / "read Ana's emails": search only, say the count (check_email)
+    (r"(?:read|open|show)(?: me)? (?:all )?(?:the |my )?(?:all )?(?:new |latest |recent )?"
+     r"(?:e-?mails|mails|messages) from (?P<c>.+)", _check_email),
+    (r"(?:read|open|show)(?: me)? (?:all )?(?P<c>[a-z]+(?: [a-z]+)?)'s (?:new |latest |recent )?"
+     r"(?:e-?mails|mails|messages)", _check_email),
     # read the nth email
     (r"(?:read|open|show)(?: me)? (?:the |my )?" + NUM + r" (?P<what>one|" + _EMAILWORD + r")", _read_email),
     (r"(?:read|open|show)(?: me)? (?:the )?" + _EMAILWORD + r" (?:number )?" + NUM, _read_email),
