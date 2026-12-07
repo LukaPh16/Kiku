@@ -1,5 +1,6 @@
 """Conversation memory: last few turns + what Kiku is currently focused on."""
 import collections
+import time
 
 import config
 
@@ -8,8 +9,22 @@ class Context:
     def __init__(self):
         self.turns = collections.deque(maxlen=config.CONTEXT_TURNS)   # (user, assistant, tool)
         # app: last app opened/used; page: URL in the browser; emails: last listed emails;
-        # email: the email open right now (tools/gmail.py)
-        self.focus = {"app": None, "page": None, "emails": None, "email": None}
+        # email: the email open right now (tools/gmail.py); pending: a question Kiku asked (ask())
+        self.focus = {"app": None, "page": None, "emails": None, "email": None, "pending": None}
+
+    def ask(self, tool, answer):
+        """Kiku asked a question: the next utterance goes to answer(ctx, text) -> reply, not the router.
+        Dropped after config.PENDING_TIMEOUT_S, or by the panic hotkey."""
+        self.focus["pending"] = {"tool": tool, "answer": answer,
+                                 "until": time.monotonic() + config.PENDING_TIMEOUT_S}
+
+    def take_pending(self):
+        """The open question (cleared either way), or None if there's none or it expired."""
+        p, self.focus["pending"] = self.focus["pending"], None
+        if p and time.monotonic() > p["until"]:
+            print(f"[KIKU] context: {p['tool']} question expired, routing normally", flush=True)
+            return None
+        return p
 
     def add_turn(self, user, assistant, tool="chat"):
         self.turns.append((user, assistant, tool))

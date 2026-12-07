@@ -1,5 +1,5 @@
 """gmail: check and read Gmail in Firefox through the browser bridge (no Gmail API). Read only, except
-for filling in a new email (send_email), which is not sent yet.
+for send_email, which sends an email only after you heard it read back and said yes.
 
   "did Ana email me" / "read emails from Ana"
                          -> Gmail search box: visibly type from:ana, Enter -> parse the result rows
@@ -14,7 +14,9 @@ for filling in a new email (send_email), which is not sent yet.
   "send an email to Ana, subject lunch, saying see you at noon"
                          -> Compose -> type "Ana" in To -> first contact suggestion (its address is read
                             from it; none and not an address: "I couldn't find Ana in your contacts") ->
-                            subject -> body. Stops there: the draft is NOT sent.
+                            subject -> body -> reads the draft back, "Should I send it?" (ctx.ask)
+                         -> only "yes" / "send" / "send it" clicks Send, then waits for "Message sent";
+                            anything else (or no answer in time, or the panic key): "Okay, I didn't send it."
 
 Gmail is never opened over the page you're on: Kiku switches to an existing Gmail tab (any window),
 else opens a new tab (Ctrl+T) and types mail.google.com there.
@@ -22,8 +24,10 @@ else opens a new tab (Ctrl+T) and types mail.google.com there.
 Read only: Kiku clicks only the search box, list rows, and the Back / Inbox buttons, and types only
 into the search box after checking it has focus (with Gmail's keyboard shortcuts on, a stray key
 could archive or delete). send_email also clicks Compose and a contact suggestion, and types only into
-the new email's To / Subject / body fields, each after checking it has focus. It never clicks Send. It never sends, deletes, archives, or marks anything. Note: opening an
-email marks it read in Gmail, as it would if you clicked it yourself.
+the new email's To / Subject / body fields, each after checking it has focus. It clicks Send only from
+the answer to its own read-back question (_confirm_send), never from a routed command. It never deletes,
+archives, or marks anything. Note: opening an email marks it read in Gmail, as it would if you clicked
+it yourself.
 
 Gmail's DOM changes often: every selector is in SEL below. role / aria-label first, Gmail class
 names (.bog, .y2, .a3s) second, then text search; parse_row falls back to the row's text lines.
@@ -78,6 +82,11 @@ SEL = {
                    'div[aria-label="Message Body"]', 'div.Am.Al.editable',
                    '[role=dialog] [role=textbox][contenteditable="true"]'],
     "body_text": "Message Body",
+    # Send: selectors only, no text fallback (a wrong "Send ..." button must never be clicked)
+    "send_button": ['[role=dialog] [role=button][data-tooltip^="Send"]',
+                    '[role=dialog] [role=button][aria-label^="Send"]', '[role=dialog] div.T-I.aoO[role=button]'],
+    "sent_toast": ['[role=alert]'],
+    "sent_text": "Message sent",
 }
 
 _shell = _actions = _bridge = _llm = _page = _say = None
@@ -296,6 +305,29 @@ def suggestion_name(label, address):
     """The name in a suggestion's label, without the address: "Ana Kowalski <ana@x.com>" -> "Ana Kowalski"."""
     name = (label or "").replace(address, " ")
     return " ".join(name.replace("<", " ").replace(">", " ").split()).strip(" ,-()") or None
+
+
+def _sentence(s):
+    s = " ".join(s.split())
+    return s if s[-1:] in ".!?" else s + "."
+
+
+def draft_readback(name, address, subject, body):
+    """What Kiku says before sending: 'To Ana Kowalski, ana@example.com. Subject: lunch. It says: see you
+    at noon. Should I send it?'"""
+    parts = [f"To {name}, {address}." if name else f"To {address}."]
+    parts.append(_sentence(f"Subject: {subject}") if subject else "No subject.")
+    parts.append(_sentence(f"It says: {body}") if body else "There's no message.")
+    return " ".join(parts + ["Should I send it?"])
+
+
+_YES = {"yes", "send", "send it"}
+
+
+def is_yes(text):
+    """Only "yes", "send" or "send it" (with "kiku" / "please" / "okay" around it) means send."""
+    words = re.sub(r"[^a-z' ]+", " ", (text or "").lower()).split()
+    return " ".join(w for w in words if w not in ("kiku", "please", "ok", "okay")) in _YES
 
 
 # ---- browser ----
@@ -764,7 +796,7 @@ def read_email(ctx, n=None, sender=None):
 @register("send_email", "Write a new email in Gmail. to = the contact's name or email address, subject = the "
                         "subject, body = what the email should say. Example: 'send an email to Ana, subject "
                         "lunch, saying see you at noon' -> to=Ana, subject=lunch, body=see you at noon. "
-                        "Fills in the email but doesn't send it yet",
+                        "Fills in the email and reads it back; it's sent only if the user then says yes",
           {"to": {"type": "string"}, "subject": {"type": "string", "required": False},
            "body": {"type": "string", "required": False}})
 def send_email(ctx, to, subject=None, body=None):
@@ -784,20 +816,79 @@ def send_email(ctx, to, subject=None, body=None):
                          "Gmail didn't open a new email.")
         addr, name = _pick_recipient(to_el, to.strip())
         _shell.clear_highlight()
+        anchor = None   # a field of this compose window: still there at "yes" = still the same email
         if subject:
-            el = _wait_el(SEL["subject_field"], SEL["subject_text"], "textbox", config.GMAIL_COMPOSE_WAIT_S,
-                          "I can't find the subject field.")
-            _fill(el, subject, "subject")
+            anchor = _wait_el(SEL["subject_field"], SEL["subject_text"], "textbox", config.GMAIL_COMPOSE_WAIT_S,
+                              "I can't find the subject field.")
+            _fill(anchor, subject, "subject")
             _shell.clear_highlight()
+        body_el = None
         if body:
-            el = _wait_el(SEL["body_field"], SEL["body_text"], "textbox", config.GMAIL_COMPOSE_WAIT_S,
-                          "I can't find where to write the message.")
-            _fill(el, body, "message", to_start=True)
+            anchor = body_el = _wait_el(SEL["body_field"], SEL["body_text"], "textbox",
+                                        config.GMAIL_COMPOSE_WAIT_S, "I can't find where to write the message.")
+            _fill(body_el, body, "message", to_start=True)
             _shell.clear_highlight()
         ctx.focus.update(app="Firefox", page=_url())
-        _log(f"draft to {addr!r}, subject {subject!r}, {len((body or '').split())} words; not sent")
-        return f"The email to {f'{name}, {addr}' if name else addr} is ready. I haven't sent it."
+        _log(f"draft to {addr!r}, subject {subject!r}, {len((body or '').split())} words; asking before sending")
+        if anchor is None:
+            who = f"{name}, {addr}" if name else addr
+            return f"The email to {who} has no subject or message, so I won't send it."
+        draft = {"anchor": anchor["id"], "body_id": body_el and body_el["id"], "body": body}
+        ctx.ask("send_email", lambda c, text: _confirm_send(c, text, draft))
+        return draft_readback(name, addr, subject, body)
     return _guard(run)
+
+
+def _confirm_send(ctx, text, draft):
+    """The answer to "Should I send it?". Only an exact yes clicks Send."""
+    if not is_yes(text):
+        _log(f"not sending: answer {text!r}")
+        return "Okay, I didn't send it."
+    return _guard(lambda: _send(ctx, draft))
+
+
+def _send(ctx, draft):
+    """Check it's still the draft that was read back, click Send, wait for "Message sent"."""
+    msg = _ready()
+    if msg:
+        return f"{msg} I didn't send it."
+    if not is_gmail(_url()) and not _switch_to_gmail_tab():
+        raise _Fail("Gmail isn't open anymore, so I didn't send it.")
+
+    def still_open():
+        return any(e["id"] == draft["anchor"] for sel in ("subject_field", "body_field")
+                   for e in _find(SEL[sel], SEL[sel.replace("field", "text")], "textbox"))
+    if not still_open():
+        raise _Fail("I can't find that email anymore, so I didn't send it.")
+    if draft["body"]:
+        now = " ".join(_page.text({"id": draft["body_id"]}, inner=True).split())
+        if " ".join(draft["body"].split()) not in now:
+            raise _Fail("The message isn't what I read to you anymore, so I didn't send it.")
+    buttons = _find(SEL["send_button"])
+    if len(buttons) != 1:
+        _log(f"{len(buttons)} Send buttons visible")
+        raise _Fail("I can't tell which Send button is this email's, so I didn't send it."
+                    if buttons else "I can't find the Send button, so I didn't send it.")
+    t = buttons[0]["target"]
+    _shell.highlight_rect(*t.rect)
+    _actions.click(t)
+    _shell.clear_highlight()
+    _log("clicked Send")
+    try:   # from here on the email may be gone: never say "didn't send"
+        end = time.monotonic() + config.GMAIL_SENT_WAIT_S
+        while True:
+            toast = [e for e in _find(SEL["sent_toast"]) if SEL["sent_text"].lower() in e["text"].lower()] \
+                or _find([], SEL["sent_text"])
+            if toast and not still_open():
+                _log("sent")
+                return "Sent."
+            if time.monotonic() > end:
+                break
+            _actions.wait(0.2)
+    except (Aborted, BridgeError, _Fail) as e:
+        _log(f"after Send: {e!r}")
+    _log("no 'Message sent' toast")
+    return "I clicked Send, but I'm not sure it went through. Please check your Sent folder."
 
 
 @register("back", "Go back (from an open email to the list, or the previous page)")

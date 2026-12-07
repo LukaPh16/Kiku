@@ -297,6 +297,13 @@ class Router:
     def handle(self, text):
         """Route, run, remember. Returns (reply text, route dict)."""
         t0 = time.monotonic()
+        pending = self.ctx.take_pending()
+        if pending:   # Kiku asked a question ("Should I send it?"): this is the answer, not a command
+            reply = self._answer(pending, text)
+            self.ctx.add_turn(text, reply, pending["tool"])
+            _log(f"route: pending -> {pending['tool']} answer {text!r} | total "
+                 f"{(time.monotonic() - t0) * 1000:.0f} ms")
+            return reply, {"tool": pending["tool"], "args": {}, "via": "pending", "ms": 0.0}
         with perf.stage("route"):
             route = self.route(text)
         t1 = time.monotonic()
@@ -318,3 +325,13 @@ class Router:
              f"{'chat' if route['tool'] == 'chat' else 'tool'} {(t2 - t1) * 1000:.0f} ms, "
              f"total {(t2 - t0) * 1000:.0f} ms")
         return reply, route
+
+    def _answer(self, pending, text):
+        from control.actions import Aborted
+        try:
+            return pending["answer"](self.ctx, text) or ""
+        except Aborted:
+            return "Stopped."
+        except Exception as e:
+            _log(f"{pending['tool']} answer failed: {e!r}")
+            return f"Sorry, something went wrong while {registry.DOING.get(pending['tool'], 'doing that')}."

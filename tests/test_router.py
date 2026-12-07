@@ -156,6 +156,29 @@ def test_memory_keeps_last_6_turns():
     assert [m["content"] for m in ctx.messages(chat_only=True) if m["role"] == "user"] == ["u5", "u7", "u9"]
 
 
+
+def test_pending_question():
+    from brain.router import Router
+    router = Router(llm=None)
+    answers = []
+    router.ctx.ask("send_email", lambda ctx, text: answers.append(text) or f"got {text}")
+    reply, route = router.handle("open firefox")   # whatever comes next is the answer, even a command
+    assert (reply, route["tool"], route["via"]) == ("got open firefox", "send_email", "pending"), (reply, route)
+    assert answers == ["open firefox"] and router.ctx.focus["pending"] is None
+    assert router.ctx.turns[-1] == ("open firefox", "got open firefox", "send_email")
+    reply, route = router.handle("Go back.")        # asked once, answered once: routed normally again
+    assert route["via"] == "rule" and answers == ["open firefox"], route
+    # expired: routed normally, the answer function never runs
+    router.ctx.ask("send_email", lambda ctx, text: answers.append(text))
+    router.ctx.focus["pending"]["until"] -= 3600
+    reply, route = router.handle("Go back.")
+    assert route["via"] == "rule" and answers == ["open firefox"] and router.ctx.focus["pending"] is None
+    # an answer function that crashes: a plain apology, nothing raised
+    router.ctx.ask("send_email", lambda ctx, text: 1 / 0)
+    reply, _ = router.handle("yes")
+    assert reply == "Sorry, something went wrong while writing the email.", reply
+
+
 def run_llm():
     from brain.llm import Llm
     llm = Llm()
@@ -167,7 +190,8 @@ def run_llm():
 
 
 if __name__ == "__main__":
-    tests = [test_word_to_int, test_normalize, test_rules, test_questions_skip_intent, test_followup_uses_focus, test_memory_keeps_last_6_turns]
+    tests = [test_word_to_int, test_normalize, test_rules, test_questions_skip_intent, test_followup_uses_focus, test_memory_keeps_last_6_turns,
+             test_pending_question]
     failed = 0
     for t in tests:
         try:

@@ -74,6 +74,7 @@ LLM_INTENT_MAX_TOKENS = 160   # parse_intent JSON (send_email carries a subject 
 LLM_TIMEOUT_S = 30
 CHAT_MAX_SENTENCES = 2
 CONTEXT_TURNS = 6             # remembered user/assistant turns
+PENDING_TIMEOUT_S = 60.0      # a question Kiku asked ("Should I send it?") is dropped if not answered by then
 
 # Router fast path: names that mean a website, not an app ("open youtube")
 KNOWN_SITES = {
@@ -183,3 +184,4 @@ GMAIL_READ_ALOUD_WORDS = 120     # shorter emails are read out; longer ones are 
 GMAIL_ROW_PAUSE_S = 0.6          # per-row highlight when there's no voice to pace it
 GMAIL_COMPOSE_WAIT_S = 5.0       # after clicking Compose, wait this long for the To field
 GMAIL_SUGGEST_WAIT_S = 2.5       # after typing a name in To, wait this long for a contact suggestion
+GMAIL_SENT_WAIT_S = 8.0          # after clicking Send, wait this long for "Message sent"

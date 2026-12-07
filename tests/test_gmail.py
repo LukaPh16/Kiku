@@ -170,7 +170,7 @@ class FakeGmail:
     connected = True
 
     def __init__(self, url=BASE + "#inbox", fields_ok=True, focus_ok=True, dom_click_ok=True, box_sel_ok=True,
-                 bodies=None, compose_focus_ok=True):
+                 bodies=None, compose_focus_ok=True, toast_ok=True):
         self.url, self.fields_ok, self.focus_ok = url, fields_ok, focus_ok
         self.dom_click_ok, self.box_sel_ok = dom_click_ok, box_sel_ok
         self.bodies = bodies or {"r1": SHORT_BODY, "r2": LONG_BODY}
@@ -180,7 +180,7 @@ class FakeGmail:
         # compose window (send_email): fields typed into, recipients picked, and whether Send was clicked
         self.compose_open, self.focus_id, self.compose_focus_ok = False, None, compose_focus_ok
         self.draft = {"to": "", "subject": "", "body": ""}
-        self.recipients, self.sent = [], False
+        self.recipients, self.sent, self.toast_ok, self.extra_send = [], False, toast_ok, False
         self.contacts = [("Ana Kowalski", "ana@x.com"), ("Anatoly Petrov", "anatoly@y.com")]
 
     def wait_connected(self, timeout):
@@ -249,6 +249,8 @@ class FakeGmail:
             return {}
         if cmd == "dom_text":
             assert a.get("inner") is True
+            if a.get("element_id") == "body" and self.compose_open:
+                return {"text": self.draft["body"] + "\n\n--\nLuka"}
             return {"text": self.bodies[self.opened]}
         if cmd == "scroll_into_view":
             return {"rect": rect(200, 600), "in_view": True, "view": view}
@@ -286,8 +288,8 @@ class FakeGmail:
             self.recipients.append(self.suggestions()[0][1])
             self.draft["to"] = ""
             return True
-        if 650 <= y < 680:
-            self.sent = True
+        if 650 <= y < 680:   # Send: Gmail closes the compose window and shows "Message sent"
+            self.sent, self.compose_open, self.focus_id = True, False, None
             return True
         for fid in ("to", "subject", "body"):
             top, h = self.COMPOSE[fid]
@@ -308,6 +310,13 @@ class FakeGmail:
         for fid in ("to", "subject", "body"):
             if sel == gmail.SEL[fid + "_field"][0] and self.compose_open:
                 return [self.compose_el(fid)]
+        if sel == gmail.SEL["send_button"][0] and self.compose_open:
+            return [self.compose_el("send")] + ([self.el("send2", "Send", rect(700, 30, 0, 80))] if self.extra_send else [])
+        toast = self.sent and self.toast_ok
+        if sel == gmail.SEL["sent_toast"][0] and toast:
+            return [self.el("toast", "Message sent Undo View message", rect(760, 30, 0, 300))]
+        if text == gmail.SEL["sent_text"] and toast:
+            return [self.el("toast", "Message sent Undo View message", rect(760, 30, 0, 300))]
         if sel == gmail.SEL["suggestion"][0]:
             return [self.el(f"opt{i}", f"{n} {a}", rect(600 + 40 * i, 40, 600, 380))
                     for i, (n, a) in enumerate(self.suggestions())]
@@ -433,11 +442,15 @@ def assert_read_only(page, actions):
     assert all(x.startswith("from:") for k, x in actions.log if k == "type"), actions.log
 
 
+def send_clicks(actions):
+    return [x for k, x in actions.log if k == "click" and 650 <= x < 680]
+
+
 def assert_not_sent(page, actions):
     """send_email: only real clicks (no DOM clicks), only these keys, and Send never clicked."""
     assert not [c for c, _ in page.calls if c in ("click", "navigate")], page.calls
     assert set(x for k, x in actions.log if k == "key") <= {"ctrl+a", "backspace", "ctrl+home"}, actions.log
-    assert not page.sent
+    assert not page.sent and not send_clicks(actions)
 
 
 # ---- end to end ----
@@ -575,7 +588,8 @@ def test_send_email_fills_draft():
     page, shell, actions, llm, said = setup()
     ctx = Context()
     reply = gmail.send_email(ctx, "ana", "Lunch", "See you at noon")
-    assert reply == "The email to Ana Kowalski, ana@x.com is ready. I haven't sent it.", reply
+    assert reply == "To Ana Kowalski, ana@x.com. Subject: Lunch. It says: See you at noon. Should I send it?", reply
+    assert ctx.focus["pending"]["tool"] == "send_email"
     assert page.recipients == ["ana@x.com"], page.recipients        # the first suggestion, not Anatoly
     assert page.draft == {"to": "", "subject": "Lunch", "body": "See you at noon"}, page.draft
     assert [x for k, x in actions.log if k == "type"] == ["ana", "Lunch", "See you at noon"], actions.log
@@ -583,7 +597,7 @@ def test_send_email_fills_draft():
     for top, h in ((300, 30), (340, 30), (380, 200)):               # each field highlighted while typed in
         assert (600, top + 100, 380, h) in hl, hl
     assert shell.calls[-1][0] == "clear_highlight"
-    assert_not_sent(page, actions)
+    assert_not_sent(page, actions)                                   # not before the answer
     assert not said                                                  # main.py speaks the reply
 
 
@@ -599,12 +613,12 @@ def test_send_email_unknown_contact():
 def test_send_email_to_address():
     page, shell, actions, llm, said = setup()
     reply = gmail.send_email(Context(), "bob@z.com", "Hi", None)   # no contact: the address as said
-    assert reply == "The email to bob@z.com is ready. I haven't sent it.", reply
+    assert reply == "To bob@z.com. Subject: Hi. There's no message. Should I send it?", reply
     assert page.recipients == ["bob@z.com"] and page.draft["subject"] == "Hi" and page.draft["body"] == ""
     assert_not_sent(page, actions)
     page, shell, actions, llm, said = setup()
     reply = gmail.send_email(Context(), "anatoly@y.com", None, "Hello")   # suggestion with that address
-    assert reply == "The email to Anatoly Petrov, anatoly@y.com is ready. I haven't sent it.", reply
+    assert reply == "To Anatoly Petrov, anatoly@y.com. No subject. It says: Hello. Should I send it?", reply
     assert page.recipients == ["anatoly@y.com"] and page.draft["body"] == "Hello"
     assert_not_sent(page, actions)
 
@@ -614,6 +628,89 @@ def test_send_email_focus_guard():
     reply = gmail.send_email(Context(), "ana", "Lunch", "See you at noon")
     assert reply == "I couldn't get into the To field, so I didn't type anything.", reply
     assert not [k for k, _ in actions.log if k in ("key", "type")], actions.log
+    assert_not_sent(page, actions)
+
+
+def test_readback_and_yes():
+    assert gmail.draft_readback("Ana Kowalski", "ana@example.com", "lunch", "see you at noon") == \
+        "To Ana Kowalski, ana@example.com. Subject: lunch. It says: see you at noon. Should I send it?"
+    assert gmail.draft_readback(None, "bob@z.com", "Hi!", "Done?") == \
+        "To bob@z.com. Subject: Hi! It says: Done? Should I send it?"
+    for yes in ["yes", "Yes.", "Send.", "send it", "Kiku, send it.", "yes please", "Okay, send it!"]:
+        assert gmail.is_yes(yes), yes
+    for no in ["no", "cancel", "stop", "Kiku stop", "yes but change the subject", "send it to Bob", "yeah", "sure",
+               "don't send it", "not yet", "", "what"]:
+        assert not gmail.is_yes(no), no
+
+
+def drafted(**kw):
+    """A filled-in draft to Ana, waiting for the answer. Returns (page, shell, actions, router)."""
+    from brain.router import Router
+    page, shell, actions, llm, said = setup(**kw)
+    router = Router(llm=None, ctx=Context())
+    reply = gmail.send_email(router.ctx, "ana", "Lunch", "See you at noon")
+    assert reply.endswith("Should I send it?") and router.ctx.focus["pending"], reply
+    return page, shell, actions, router
+
+
+def test_send_after_yes():
+    page, shell, actions, router = drafted()
+    reply, route = router.handle("Yes.")
+    assert reply == "Sent." and (route["tool"], route["via"]) == ("send_email", "pending"), (reply, route)
+    assert page.sent and len(send_clicks(actions)) == 1, actions.log
+    assert router.ctx.focus["pending"] is None
+    hl = [a for n, a in shell.calls if n == "highlight_rect"]
+    assert (600, 750, 380, 30) in hl and shell.calls[-1][0] == "clear_highlight", hl   # Send outlined first
+    assert router.ctx.turns[-1] == ("Yes.", "Sent.", "send_email")
+
+
+def test_anything_else_does_not_send():
+    for answer in ["no", "cancel", "stop", "Kiku stop", "yes but change the subject", "send it to Bob", "sure"]:
+        page, shell, actions, router = drafted()
+        reply, route = router.handle(answer)
+        assert reply == "Okay, I didn't send it." and route["via"] == "pending", (answer, reply)
+        assert router.ctx.focus["pending"] is None
+        reply, route = router.handle("yes")   # the question is gone: a later "yes" sends nothing
+        assert route["via"] != "pending", route
+        assert_not_sent(page, actions)
+
+
+def test_late_answer_does_not_send():
+    page, shell, actions, router = drafted()
+    router.ctx.focus["pending"]["until"] -= 3600   # asked an hour ago
+    reply, route = router.handle("send it")
+    assert route["via"] != "pending" and reply != "Sent.", (reply, route)
+    assert_not_sent(page, actions)
+
+
+def test_no_toast_not_sure():
+    page, shell, actions, router = drafted(toast_ok=False)
+    reply, _ = router.handle("send")
+    assert reply == "I clicked Send, but I'm not sure it went through. Please check your Sent folder.", reply
+    assert len(send_clicks(actions)) == 1
+
+
+def test_changed_or_closed_draft_not_sent():
+    page, shell, actions, router = drafted()
+    page.draft["body"] = "Something else"
+    assert router.handle("yes")[0] == "The message isn't what I read to you anymore, so I didn't send it."
+    assert_not_sent(page, actions)
+    page, shell, actions, router = drafted()
+    page.compose_open = False
+    assert router.handle("yes")[0] == "I can't find that email anymore, so I didn't send it."
+    assert_not_sent(page, actions)
+    page, shell, actions, router = drafted()
+    page.extra_send = True   # another compose window open
+    assert router.handle("yes")[0] == "I can't tell which Send button is this email's, so I didn't send it."
+    assert_not_sent(page, actions)
+
+
+def test_empty_draft_not_offered():
+    page, shell, actions, llm, said = setup()
+    ctx = Context()
+    reply = gmail.send_email(ctx, "ana", None, None)
+    assert reply == "The email to Ana Kowalski, ana@x.com has no subject or message, so I won't send it.", reply
+    assert ctx.focus["pending"] is None
     assert_not_sent(page, actions)
 
 
@@ -635,7 +732,10 @@ if __name__ == "__main__":
              test_no_results_and_inbox, test_focus_guard, test_read_short_and_back, test_read_long_summarizes,
              test_read_by_sender_without_list_and_real_click, test_gmail_tab_never_replaces_the_page,
              test_abort_while_speaking, test_address_helpers, test_send_email_args, test_send_email_fills_draft,
-             test_send_email_unknown_contact, test_send_email_to_address, test_send_email_focus_guard]
+             test_send_email_unknown_contact, test_send_email_to_address, test_send_email_focus_guard,
+             test_readback_and_yes, test_send_after_yes, test_anything_else_does_not_send,
+             test_late_answer_does_not_send, test_no_toast_not_sure, test_changed_or_closed_draft_not_sent,
+             test_empty_draft_not_offered]
     failed = 0
     for t in tests:
         try:
