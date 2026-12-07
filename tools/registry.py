@@ -66,7 +66,7 @@ DOING = {"open_app": "opening the app", "open_website": "opening the website",
          "analyze_paragraph": "reading the paragraph", "analyze_section": "reading that section",
          "analyze_page": "reading the page", "ask_page": "reading the page",
          "check_email": "checking your email", "read_email": "reading the email",
-         "back": "going back", "close": "closing that"}
+         "send_email": "writing the email", "back": "going back", "close": "closing that"}
 _CRASH = re.compile(r"Traceback \(most recent|File \"[^\"]+\", line \d|\w+(?:Error|Exception): |"
                     r"<[\w.]+ object at 0x")
 

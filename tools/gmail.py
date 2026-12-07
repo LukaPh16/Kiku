@@ -1,4 +1,5 @@
-"""gmail: check and read Gmail in Firefox through the browser bridge (no Gmail API). READ ONLY.
+"""gmail: check and read Gmail in Firefox through the browser bridge (no Gmail API). Read only, except
+for filling in a new email (send_email), which is not sent yet.
 
   "did Ana email me" / "read emails from Ana"
                          -> Gmail search box: visibly type from:ana, Enter -> parse the result rows
@@ -10,13 +11,18 @@
                             long -> line scan while the LLM summarizes ("Ana is asking about ...")
   "go back"              -> from an open email back to the list
   "go to gmail"          -> open_website (config.KNOWN_SITES maps gmail to mail.google.com)
+  "send an email to Ana, subject lunch, saying see you at noon"
+                         -> Compose -> type "Ana" in To -> first contact suggestion (its address is read
+                            from it; none and not an address: "I couldn't find Ana in your contacts") ->
+                            subject -> body. Stops there: the draft is NOT sent.
 
 Gmail is never opened over the page you're on: Kiku switches to an existing Gmail tab (any window),
 else opens a new tab (Ctrl+T) and types mail.google.com there.
 
 Read only: Kiku clicks only the search box, list rows, and the Back / Inbox buttons, and types only
 into the search box after checking it has focus (with Gmail's keyboard shortcuts on, a stray key
-could archive or delete). It never sends, deletes, archives, or marks anything. Note: opening an
+could archive or delete). send_email also clicks Compose and a contact suggestion, and types only into
+the new email's To / Subject / body fields, each after checking it has focus. It never clicks Send. It never sends, deletes, archives, or marks anything. Note: opening an
 email marks it read in Gmail, as it would if you clicked it yourself.
 
 Gmail's DOM changes often: every selector is in SEL below. role / aria-label first, Gmail class
@@ -58,6 +64,20 @@ SEL = {
     "back_text": "Back to",                       # text fallback: a button labelled like this
     "inbox_link": ['[role=navigation] a[href$="#inbox"]', 'a[href$="#inbox"]'],
     "inbox_text": "Inbox",
+    # compose (send_email). Several compose windows: the last visible match is the newest one.
+    "compose_button": ['[role=button][gh="cm"]', 'div[gh="cm"]'],
+    "compose_text": "Compose",                    # text fallback: a button labelled like this
+    "to_field": ['[role=dialog] input[aria-label="To recipients"]', 'input[aria-label="To recipients"]',
+                 '[role=dialog] textarea[name="to"]', 'textarea[name="to"]', 'input[name="to"]'],
+    "to_text": "To recipients",
+    "suggestion": ['[role=listbox] [role=option]', '[role=option]'],   # contact suggestions under To
+    "subject_field": ['[role=dialog] input[name="subjectbox"]', 'input[name="subjectbox"]',
+                      'input[aria-label="Subject"]'],
+    "subject_text": "Subject",
+    "body_field": ['[role=dialog] div[aria-label="Message Body"][contenteditable="true"]',
+                   'div[aria-label="Message Body"]', 'div.Am.Al.editable',
+                   '[role=dialog] [role=textbox][contenteditable="true"]'],
+    "body_text": "Message Body",
 }
 
 _shell = _actions = _bridge = _llm = _page = _say = None
@@ -258,6 +278,26 @@ def found_line(emails, contact):
     return f"I found {count} from {name}. Which one should I read?"
 
 
+_ADDR = re.compile(r"[\w.+'-]+@[\w-]+(?:\.[\w-]+)+")
+
+
+def is_address(s):
+    """True if s is an email address ("ana@example.com")."""
+    return _ADDR.fullmatch((s or "").strip()) is not None
+
+
+def address_in(text):
+    """The first email address in text (a suggestion's label: "Ana Kowalski ana@x.com"), else None."""
+    m = _ADDR.search(text or "")
+    return m.group(0) if m else None
+
+
+def suggestion_name(label, address):
+    """The name in a suggestion's label, without the address: "Ana Kowalski <ana@x.com>" -> "Ana Kowalski"."""
+    name = (label or "").replace(address, " ")
+    return " ".join(name.replace("<", " ").replace(">", " ").split()).strip(" ,-()") or None
+
+
 # ---- browser ----
 
 def _ready():
@@ -447,6 +487,90 @@ def _point_row(e):
     _actions.point_at((t.x + 20, t.y + t.h / 2), hover_ms=0)
 
 
+def _wait_el(sels, text, role, seconds, fail):
+    """The last visible match (the newest compose window), waiting up to seconds; else stop with fail."""
+    end = time.monotonic() + seconds
+    while True:
+        els = _find(sels, text, role)
+        if els:
+            return els[-1]
+        if time.monotonic() > end:
+            raise _Fail(fail)
+        _actions.wait(0.2)
+
+
+def _field_focused(el, seconds=1.0):
+    """True if the page has keyboard focus and it's in el."""
+    end = time.monotonic() + seconds
+    while True:
+        f = _page.focused()
+        cur = f.get("element")
+        if f.get("has_focus") and cur and cur["id"] == el["id"]:
+            return True
+        if time.monotonic() > end:
+            _log(f"{el['text'][:30]!r} doesn't have focus: page focused={f.get('has_focus')}, "
+                 f"focus on {cur and (cur['tag'], cur['text'][:40])}")
+            return False
+        _actions.wait(0.1)
+
+
+def _fill(el, text, what, to_start=False):
+    """Highlight a compose field, click into it, check it has focus, type text (visibly).
+    The highlight stays on; the caller clears it."""
+    t = el["target"]
+    _shell.highlight_rect(*t.rect)
+    _actions.click(t)
+    if not _field_focused(el):
+        raise _Fail(f"I couldn't get into the {what} field, so I didn't type anything.")
+    if to_start:
+        _actions.key("ctrl+home", target=t)   # above a signature
+    _actions.type_text(text, target=t)
+    if not _field_focused(el, 0.3):
+        raise _Fail(f"The {what} field lost focus, so I stopped typing.")
+
+
+def _suggestion():
+    """(first contact suggestion, its address) once the list stops changing; (None, None) if there's none."""
+    end = time.monotonic() + config.GMAIL_SUGGEST_WAIT_S
+    last = None
+    while True:
+        opts = _find(SEL["suggestion"])
+        first = opts[0] if opts else None
+        addr = first and (address_in(first["text"]) or address_in(_page.text(first, inner=True)))
+        key = (first["id"], addr) if addr else None
+        if key and key == last:
+            return first, addr
+        last = key
+        if time.monotonic() > end:
+            return (first, addr) if addr else (None, None)
+        _actions.wait(0.25)
+
+
+def _pick_recipient(to_el, to):
+    """Type to in the To field and pick Gmail's first suggestion. Returns (address, name or None)."""
+    _fill(to_el, to, "To")
+    opt, addr = _suggestion()
+    if addr and (not is_address(to) or addr.lower() == to.lower()):
+        t = opt["target"]
+        _shell.highlight_rect(*t.rect)
+        _actions.click(t)
+        end = time.monotonic() + 1.5
+        while opt["id"] in [o["id"] for o in _find(SEL["suggestion"])]:   # picked: the list closes
+            if time.monotonic() > end:
+                raise _Fail(f"I couldn't pick {to} from Gmail's suggestions.")
+            _actions.wait(0.1)
+        _log(f"recipient {to!r} -> {addr!r} (first suggestion)")
+        return addr, suggestion_name(opt["text"], addr)
+    if is_address(to):
+        _log(f"recipient {to!r} as typed (no matching suggestion)")
+        return to, None   # Gmail makes it a recipient when the next field gets focus
+    if _field_focused(to_el, 0.3):   # don't leave the name in the draft
+        _actions.key("ctrl+a", target=to_el["target"])
+        _actions.key("backspace", target=to_el["target"])
+    name = " ".join(w.capitalize() for w in to.split())
+    raise _Fail(f"I couldn't find {name} in your contacts.")
+
+
 def _speak(text):
     _actions.check()
     _say(text)
@@ -634,6 +758,45 @@ def read_email(ctx, n=None, sender=None):
                 return f"I only listed {len(emails)} email{'s' if len(emails) != 1 else ''}."
             return "Which one? Say the first, the second, and so on."
         return _read(ctx, e)
+    return _guard(run)
+
+
+@register("send_email", "Write a new email in Gmail. to = the contact's name or email address, subject = the "
+                        "subject, body = what the email should say. Example: 'send an email to Ana, subject "
+                        "lunch, saying see you at noon' -> to=Ana, subject=lunch, body=see you at noon. "
+                        "Fills in the email but doesn't send it yet",
+          {"to": {"type": "string"}, "subject": {"type": "string", "required": False},
+           "body": {"type": "string", "required": False}})
+def send_email(ctx, to, subject=None, body=None):
+    def run():
+        msg = _ready()
+        if msg:
+            return msg
+        _ensure_gmail(ctx)
+        btn = _find(SEL["compose_button"], SEL["compose_text"], "button")
+        if not btn:
+            raise _Fail("I can't find Gmail's Compose button.")
+        t = btn[0]["target"]
+        _shell.highlight_rect(*t.rect)
+        _actions.click(t)
+        _shell.clear_highlight()
+        to_el = _wait_el(SEL["to_field"], SEL["to_text"], "textbox", config.GMAIL_COMPOSE_WAIT_S,
+                         "Gmail didn't open a new email.")
+        addr, name = _pick_recipient(to_el, to.strip())
+        _shell.clear_highlight()
+        if subject:
+            el = _wait_el(SEL["subject_field"], SEL["subject_text"], "textbox", config.GMAIL_COMPOSE_WAIT_S,
+                          "I can't find the subject field.")
+            _fill(el, subject, "subject")
+            _shell.clear_highlight()
+        if body:
+            el = _wait_el(SEL["body_field"], SEL["body_text"], "textbox", config.GMAIL_COMPOSE_WAIT_S,
+                          "I can't find where to write the message.")
+            _fill(el, body, "message", to_start=True)
+            _shell.clear_highlight()
+        ctx.focus.update(app="Firefox", page=_url())
+        _log(f"draft to {addr!r}, subject {subject!r}, {len((body or '').split())} words; not sent")
+        return f"The email to {f'{name}, {addr}' if name else addr} is ready. I haven't sent it."
     return _guard(run)
 
 

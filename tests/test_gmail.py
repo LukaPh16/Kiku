@@ -170,13 +170,18 @@ class FakeGmail:
     connected = True
 
     def __init__(self, url=BASE + "#inbox", fields_ok=True, focus_ok=True, dom_click_ok=True, box_sel_ok=True,
-                 bodies=None):
+                 bodies=None, compose_focus_ok=True):
         self.url, self.fields_ok, self.focus_ok = url, fields_ok, focus_ok
         self.dom_click_ok, self.box_sel_ok = dom_click_ok, box_sel_ok
         self.bodies = bodies or {"r1": SHORT_BODY, "r2": LONG_BODY}
         self.calls, self.focused, self.list_url = [], False, url
         self.typed = ""
         self.other_tabs = []   # find_tabs / activate_tab
+        # compose window (send_email): fields typed into, recipients picked, and whether Send was clicked
+        self.compose_open, self.focus_id, self.compose_focus_ok = False, None, compose_focus_ok
+        self.draft = {"to": "", "subject": "", "body": ""}
+        self.recipients, self.sent = [], False
+        self.contacts = [("Ana Kowalski", "ana@x.com"), ("Anatoly Petrov", "anatoly@y.com")]
 
     def wait_connected(self, timeout):
         return True
@@ -227,6 +232,8 @@ class FakeGmail:
             return {"rows": [self.row_dict(i, r) for i, r in enumerate(self.rows_now())], "view": view}
         if cmd == "get_elements":
             return {"elements": self.elements(a), "view": view}
+        if cmd == "get_focus" and self.focus_id:
+            return {"has_focus": True, "element": self.compose_el(self.focus_id), "view": view}
         if cmd == "get_focus":
             box = self.el("box", "Search mail", rect(10, 40, 200, 500), "input")
             return {"has_focus": self.focused, "element": box if self.focused else None, "view": view}
@@ -253,9 +260,57 @@ class FakeGmail:
             return {"view": view}
         raise AssertionError(f"unexpected bridge command {cmd} {a}")
 
+    # compose window: page y of each part (x 600..980)
+    COMPOSE = {"compose": (60, 30), "to": (300, 30), "subject": (340, 30), "body": (380, 200),
+               "option": (600, 40), "send": (650, 30)}
+
+    def compose_el(self, eid):
+        top, h = self.COMPOSE[eid]
+        label = {"to": "To recipients", "subject": "Subject", "body": "Message Body", "send": "Send"}[eid]
+        return self.el(eid, label, rect(top, h, 600, 380), "div" if eid == "body" else "input")
+
+    def suggestions(self):
+        q = self.draft["to"].lower()
+        if not (self.compose_open and self.focus_id == "to" and q):
+            return []
+        return [(n, a) for n, a in self.contacts if n.lower().startswith(q) or a.startswith(q)]
+
+    def real_click(self, y):
+        """A real click in the compose window (or on Compose). False if it hit nothing here."""
+        if 60 <= y < 90:
+            self.compose_open = True
+            return True
+        if not self.compose_open:
+            return False
+        if 600 <= y < 640 and self.suggestions():
+            self.recipients.append(self.suggestions()[0][1])
+            self.draft["to"] = ""
+            return True
+        if 650 <= y < 680:
+            self.sent = True
+            return True
+        for fid in ("to", "subject", "body"):
+            top, h = self.COMPOSE[fid]
+            if top <= y < top + h:
+                if self.focus_id == "to" and gmail.is_address(self.draft["to"]):   # Gmail: typed address -> chip
+                    self.recipients.append(self.draft["to"])
+                    self.draft["to"] = ""
+                self.focus_id = fid if self.compose_focus_ok else None
+                self.focused = False
+                return True
+        return False
+
     def elements(self, a):
         sel, text, role = a.get("selector"), a.get("text"), a.get("role")
         is_open = gmail.is_open(self.url)
+        if sel == gmail.SEL["compose_button"][0]:
+            return [self.el("compose", "Compose", rect(60, 30, 0, 100))]
+        for fid in ("to", "subject", "body"):
+            if sel == gmail.SEL[fid + "_field"][0] and self.compose_open:
+                return [self.compose_el(fid)]
+        if sel == gmail.SEL["suggestion"][0]:
+            return [self.el(f"opt{i}", f"{n} {a}", rect(600 + 40 * i, 40, 600, 380))
+                    for i, (n, a) in enumerate(self.suggestions())]
         if sel == gmail.SEL["search_box"][0] and self.box_sel_ok:
             return [self.el("box", "Search mail", rect(10, 40, 200, 500), "input")]
         if role == "textbox" and text == "Search mail":
@@ -312,6 +367,8 @@ class FakeActions:
         x, y = target.center
         y -= 100   # global -> page px: the fake window has 100 px of toolbars above the content
         self.log.append(("click", round(y)))
+        if self.page.real_click(y):
+            return
         if y < 60:   # the search box
             self.page.focused = self.page.focus_ok
             return
@@ -322,7 +379,11 @@ class FakeActions:
     def key(self, combo, target=None):
         self.check()
         self.log.append(("key", combo))
-        if combo == "enter":
+        if self.page.focus_id:
+            assert combo in ("ctrl+a", "backspace", "ctrl+home"), combo
+            if combo == "backspace":   # after ctrl+a
+                self.page.draft[self.page.focus_id] = ""
+        elif combo == "enter":
             self.page.url = BASE + "#search/" + self.page.typed.replace(":", "%3A").replace(" ", "+")
             self.page.focused = False
         elif combo == "ctrl+a":
@@ -331,6 +392,9 @@ class FakeActions:
     def type_text(self, text, target=None, cps=None):
         self.check()
         self.log.append(("type", text))
+        if self.page.focus_id:
+            self.page.draft[self.page.focus_id] += text
+            return
         assert self.page.focused, "typed while the search box didn't have focus"
         self.page.typed += text
 
@@ -350,6 +414,7 @@ class FakeLlm:
 def setup(say=True, **kw):
     import config
     config.SCAN_LINE_MS = 5
+    config.GMAIL_SUGGEST_WAIT_S = 0.3
     page, shell = FakeGmail(**kw), FakeShell()
     actions, llm, said = FakeActions(page), FakeLlm(), []
     gmail.open_website.focus_firefox = lambda: None
@@ -366,6 +431,13 @@ def assert_read_only(page, actions):
     keys = [x for k, x in actions.log if k == "key"]
     assert set(keys) <= {"ctrl+a", "enter"}, keys
     assert all(x.startswith("from:") for k, x in actions.log if k == "type"), actions.log
+
+
+def assert_not_sent(page, actions):
+    """send_email: only real clicks (no DOM clicks), only these keys, and Send never clicked."""
+    assert not [c for c, _ in page.calls if c in ("click", "navigate")], page.calls
+    assert set(x for k, x in actions.log if k == "key") <= {"ctrl+a", "backspace", "ctrl+home"}, actions.log
+    assert not page.sent
 
 
 # ---- end to end ----
@@ -482,6 +554,69 @@ def test_gmail_tab_never_replaces_the_page():
     assert opened == ["gmail"], opened
 
 
+def test_address_helpers():
+    assert gmail.is_address("ana.k+work@mail.example.com") and not gmail.is_address("ana")
+    assert not gmail.is_address("ana at x dot com")
+    assert gmail.address_in("Ana Kowalski <ana@x.com>") == "ana@x.com" and gmail.address_in("Ana") is None
+    assert gmail.suggestion_name("Ana Kowalski <ana@x.com>", "ana@x.com") == "Ana Kowalski"
+    assert gmail.suggestion_name("ana@x.com", "ana@x.com") is None
+
+
+def test_send_email_args():
+    from tools import registry
+    assert registry.clean_args("send_email", {"to": "Ana", "subject": "lunch", "body": "see you at noon"}) == \
+        {"to": "Ana", "subject": "lunch", "body": "see you at noon"}
+    assert registry.clean_args("send_email", {"to": "Ana"}) == {"to": "Ana"}
+    assert registry.clean_args("send_email", {"subject": "lunch"}) is None          # no recipient
+    assert "send_email(to, subject?, body?)" in registry.describe()
+
+
+def test_send_email_fills_draft():
+    page, shell, actions, llm, said = setup()
+    ctx = Context()
+    reply = gmail.send_email(ctx, "ana", "Lunch", "See you at noon")
+    assert reply == "The email to Ana Kowalski, ana@x.com is ready. I haven't sent it.", reply
+    assert page.recipients == ["ana@x.com"], page.recipients        # the first suggestion, not Anatoly
+    assert page.draft == {"to": "", "subject": "Lunch", "body": "See you at noon"}, page.draft
+    assert [x for k, x in actions.log if k == "type"] == ["ana", "Lunch", "See you at noon"], actions.log
+    hl = [a for n, a in shell.calls if n == "highlight_rect"]
+    for top, h in ((300, 30), (340, 30), (380, 200)):               # each field highlighted while typed in
+        assert (600, top + 100, 380, h) in hl, hl
+    assert shell.calls[-1][0] == "clear_highlight"
+    assert_not_sent(page, actions)
+    assert not said                                                  # main.py speaks the reply
+
+
+def test_send_email_unknown_contact():
+    page, shell, actions, llm, said = setup()
+    reply = gmail.send_email(Context(), "carol smith", "Lunch", "See you at noon")
+    assert reply == "I couldn't find Carol Smith in your contacts.", reply
+    assert page.recipients == [] and page.draft == {"to": "", "subject": "", "body": ""}, page.draft
+    assert [x for k, x in actions.log if k == "type"] == ["carol smith"], actions.log   # nothing else typed
+    assert_not_sent(page, actions)
+
+
+def test_send_email_to_address():
+    page, shell, actions, llm, said = setup()
+    reply = gmail.send_email(Context(), "bob@z.com", "Hi", None)   # no contact: the address as said
+    assert reply == "The email to bob@z.com is ready. I haven't sent it.", reply
+    assert page.recipients == ["bob@z.com"] and page.draft["subject"] == "Hi" and page.draft["body"] == ""
+    assert_not_sent(page, actions)
+    page, shell, actions, llm, said = setup()
+    reply = gmail.send_email(Context(), "anatoly@y.com", None, "Hello")   # suggestion with that address
+    assert reply == "The email to Anatoly Petrov, anatoly@y.com is ready. I haven't sent it.", reply
+    assert page.recipients == ["anatoly@y.com"] and page.draft["body"] == "Hello"
+    assert_not_sent(page, actions)
+
+
+def test_send_email_focus_guard():
+    page, shell, actions, llm, said = setup(compose_focus_ok=False)
+    reply = gmail.send_email(Context(), "ana", "Lunch", "See you at noon")
+    assert reply == "I couldn't get into the To field, so I didn't type anything.", reply
+    assert not [k for k, _ in actions.log if k in ("key", "type")], actions.log
+    assert_not_sent(page, actions)
+
+
 def test_abort_while_speaking():
     page, shell, actions, llm, said = setup()
 
@@ -499,7 +634,8 @@ if __name__ == "__main__":
              test_router_rules, test_check_email_from_contact, test_check_email_without_voice_and_broken_selectors,
              test_no_results_and_inbox, test_focus_guard, test_read_short_and_back, test_read_long_summarizes,
              test_read_by_sender_without_list_and_real_click, test_gmail_tab_never_replaces_the_page,
-             test_abort_while_speaking]
+             test_abort_while_speaking, test_address_helpers, test_send_email_args, test_send_email_fills_draft,
+             test_send_email_unknown_contact, test_send_email_to_address, test_send_email_focus_guard]
     failed = 0
     for t in tests:
         try:

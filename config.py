@@ -57,13 +57,20 @@ APP_ALIASES = {
 
 # Brain (Ollama)
 OLLAMA_HOST = "http://127.0.0.1:11434"
+# Kiku starts `ollama serve` itself if nothing answers at OLLAMA_HOST and stops it on exit,
+# so nothing stays in RAM when Kiku is off (disable the system service: see README).
+OLLAMA_MANAGE = True
+OLLAMA_BIN = "ollama"
+OLLAMA_MODELS = "/usr/share/ollama/.ollama/models"   # where the system install keeps models (needs group ollama)
+OLLAMA_LOG = str(Path.home() / ".cache/kiku/ollama.log")
+OLLAMA_START_TIMEOUT_S = 15
 LLM_MODEL = "qwen3:1.7b"
 LLM_THINK = False
 LLM_KEEP_ALIVE = "30m"
 LLM_REWARM_S = 20 * 60         # idle this long: ping Ollama so the model never unloads while Kiku runs
 LLM_NUM_CTX = 2048
 LLM_MAX_TOKENS = 128          # chat replies
-LLM_INTENT_MAX_TOKENS = 64    # parse_intent JSON
+LLM_INTENT_MAX_TOKENS = 160   # parse_intent JSON (send_email carries a subject and a message)
 LLM_TIMEOUT_S = 30
 CHAT_MAX_SENTENCES = 2
 CONTEXT_TURNS = 6             # remembered user/assistant turns
@@ -174,3 +181,5 @@ GMAIL_OPEN_WAIT_S = 6.0          # after clicking a row, wait this long for the 
 GMAIL_LIST_MAX = 5               # rows read out per list
 GMAIL_READ_ALOUD_WORDS = 120     # shorter emails are read out; longer ones are summarized
 GMAIL_ROW_PAUSE_S = 0.6          # per-row highlight when there's no voice to pace it
+GMAIL_COMPOSE_WAIT_S = 5.0       # after clicking Compose, wait this long for the To field
+GMAIL_SUGGEST_WAIT_S = 2.5       # after typing a name in To, wait this long for a contact suggestion
