@@ -170,7 +170,7 @@ class FakeGmail:
     connected = True
 
     def __init__(self, url=BASE + "#inbox", fields_ok=True, focus_ok=True, dom_click_ok=True, box_sel_ok=True,
-                 bodies=None, compose_focus_ok=True, toast_ok=True):
+                 bodies=None, compose_focus_ok=True, toast_ok=True, old_draft=False):
         self.url, self.fields_ok, self.focus_ok = url, fields_ok, focus_ok
         self.dom_click_ok, self.box_sel_ok = dom_click_ok, box_sel_ok
         self.bodies = bodies or {"r1": SHORT_BODY, "r2": LONG_BODY}
@@ -180,7 +180,9 @@ class FakeGmail:
         # compose window (send_email): fields typed into, recipients picked, and whether Send was clicked
         self.compose_open, self.focus_id, self.compose_focus_ok = False, None, compose_focus_ok
         self.draft = {"to": "", "subject": "", "body": ""}
-        self.recipients, self.sent, self.toast_ok, self.extra_send = [], False, toast_ok, False
+        self.recipients, self.sent, self.toast_ok = [], False, toast_ok
+        # an old compose window left open to the left (x 100..480), after the new one in the page
+        self.old_draft, self.old_touched = old_draft, []
         self.contacts = [("Ana Kowalski", "ana@x.com"), ("Anatoly Petrov", "anatoly@y.com")]
 
     def wait_connected(self, timeout):
@@ -266,10 +268,14 @@ class FakeGmail:
     COMPOSE = {"compose": (60, 30), "to": (300, 30), "subject": (340, 30), "body": (380, 200),
                "option": (600, 40), "send": (650, 30)}
 
-    def compose_el(self, eid):
+    def compose_el(self, eid, old=False):
         top, h = self.COMPOSE[eid]
         label = {"to": "To recipients", "subject": "Subject", "body": "Message Body", "send": "Send"}[eid]
-        return self.el(eid, label, rect(top, h, 600, 380), "div" if eid == "body" else "input")
+        return self.el(("old" if old else "") + eid, label, rect(top, h, 100 if old else 600, 380),
+                       "div" if eid == "body" else "input")
+
+    def compose_els(self, eid):
+        return [self.compose_el(eid)] + ([self.compose_el(eid, old=True)] if self.old_draft else [])
 
     def suggestions(self):
         q = self.draft["to"].lower()
@@ -277,10 +283,15 @@ class FakeGmail:
             return []
         return [(n, a) for n, a in self.contacts if n.lower().startswith(q) or a.startswith(q)]
 
-    def real_click(self, y):
+    def real_click(self, x, y):
         """A real click in the compose window (or on Compose). False if it hit nothing here."""
-        if 60 <= y < 90:
+        if 60 <= y < 90:   # Compose: Gmail puts the cursor in the new window's To field
             self.compose_open = True
+            self.focus_id = "to" if self.compose_focus_ok else None
+            return True
+        if self.old_draft and 100 <= x < 480 and y >= 300:   # the old compose window: focus goes there
+            self.old_touched.append(y)
+            self.focus_id = None
             return True
         if not self.compose_open:
             return False
@@ -309,9 +320,9 @@ class FakeGmail:
             return [self.el("compose", "Compose", rect(60, 30, 0, 100))]
         for fid in ("to", "subject", "body"):
             if sel == gmail.SEL[fid + "_field"][0] and self.compose_open:
-                return [self.compose_el(fid)]
+                return self.compose_els(fid)
         if sel == gmail.SEL["send_button"][0] and self.compose_open:
-            return [self.compose_el("send")] + ([self.el("send2", "Send", rect(700, 30, 0, 80))] if self.extra_send else [])
+            return self.compose_els("send")
         toast = self.sent and self.toast_ok
         if sel == gmail.SEL["sent_toast"][0] and toast:
             return [self.el("toast", "Message sent Undo View message", rect(760, 30, 0, 300))]
@@ -376,7 +387,7 @@ class FakeActions:
         x, y = target.center
         y -= 100   # global -> page px: the fake window has 100 px of toolbars above the content
         self.log.append(("click", round(y)))
-        if self.page.real_click(y):
+        if self.page.real_click(x, y):
             return
         if y < 60:   # the search box
             self.page.focused = self.page.focus_ok
@@ -450,7 +461,7 @@ def assert_not_sent(page, actions):
     """send_email: only real clicks (no DOM clicks), only these keys, and Send never clicked."""
     assert not [c for c, _ in page.calls if c in ("click", "navigate")], page.calls
     assert set(x for k, x in actions.log if k == "key") <= {"ctrl+a", "backspace", "ctrl+home"}, actions.log
-    assert not page.sent and not send_clicks(actions)
+    assert not page.sent and not send_clicks(actions) and not page.old_touched
 
 
 # ---- end to end ----
@@ -699,18 +710,26 @@ def test_changed_or_closed_draft_not_sent():
     page.compose_open = False
     assert router.handle("yes")[0] == "I can't find that email anymore, so I didn't send it."
     assert_not_sent(page, actions)
-    page, shell, actions, router = drafted()
-    page.extra_send = True   # another compose window open
-    assert router.handle("yes")[0] == "I can't tell which Send button is this email's, so I didn't send it."
-    assert_not_sent(page, actions)
+
+
+
+def test_old_draft_left_open():
+    # Real bug: an old compose window's To field came last in the page; Kiku clicked that one, the cursor
+    # was in the new one, so "I couldn't get into the To field". Now: the new window, start to Send.
+    page, shell, actions, router = drafted(old_draft=True)
+    assert page.recipients == ["ana@x.com"] and page.draft["body"] == "See you at noon", page.draft
+    assert router.handle("yes")[0] == "Sent."
+    assert page.sent and not page.old_touched, page.old_touched
+    assert gmail.in_window([{"rect": rect(650, 30, 100, 380)}, {"rect": rect(650, 30, 600, 380)}],
+                           {"rect": rect(380, 200, 600, 380)}) == [{"rect": rect(650, 30, 600, 380)}]
 
 
 def test_empty_draft_not_offered():
     page, shell, actions, llm, said = setup()
     ctx = Context()
-    reply = gmail.send_email(ctx, "ana", None, None)
-    assert reply == "The email to Ana Kowalski, ana@x.com has no subject or message, so I won't send it.", reply
-    assert ctx.focus["pending"] is None
+    reply = gmail.send_email(ctx, "ana", None, None)   # "send email to Luca": nothing to say yet
+    assert reply.startswith("Tell me what the email should say in the same sentence"), reply
+    assert ctx.focus["pending"] is None and not page.compose_open and not actions.log   # Gmail not touched
     assert_not_sent(page, actions)
 
 
@@ -735,7 +754,7 @@ if __name__ == "__main__":
              test_send_email_unknown_contact, test_send_email_to_address, test_send_email_focus_guard,
              test_readback_and_yes, test_send_after_yes, test_anything_else_does_not_send,
              test_late_answer_does_not_send, test_no_toast_not_sure, test_changed_or_closed_draft_not_sent,
-             test_empty_draft_not_offered]
+             test_empty_draft_not_offered, test_old_draft_left_open]
     failed = 0
     for t in tests:
         try:

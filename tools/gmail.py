@@ -519,16 +519,49 @@ def _point_row(e):
     _actions.point_at((t.x + 20, t.y + t.h / 2), hover_ms=0)
 
 
-def _wait_el(sels, text, role, seconds, fail):
-    """The last visible match (the newest compose window), waiting up to seconds; else stop with fail."""
+def _wait_els(sels, text, role, seconds, fail):
+    """All visible matches (one per open compose window), waiting up to seconds; else stop with fail."""
     end = time.monotonic() + seconds
     while True:
         els = _find(sels, text, role)
         if els:
-            return els[-1]
+            return els
         if time.monotonic() > end:
             raise _Fail(fail)
         _actions.wait(0.2)
+
+
+def in_window(els, ref):
+    """Those of els in the same compose window as ref: overlapping it left to right and not above it,
+    nearest first. Compose windows sit side by side, so this keeps to one window."""
+    r = ref["rect"]
+    same = [e for e in els if e["rect"]["x"] < r["x"] + r["width"] and r["x"] < e["rect"]["x"] + e["rect"]["width"]
+            and e["rect"]["y"] >= r["y"] - 2]
+    return sorted(same, key=lambda e: e["rect"]["y"])
+
+
+def _new_to_field(tos):
+    """The new compose window's To field: Gmail puts the cursor in it when the window opens. Other compose
+    windows (an old draft left open) have To fields too. No focus seen: the last one."""
+    end = time.monotonic() + 1.0
+    while True:
+        cur = _page.focused().get("element")
+        el = next((e for e in tos if cur and e["id"] == cur["id"]), None)
+        if el or time.monotonic() > end:
+            if len(tos) > 1:
+                _log(f"{len(tos)} To fields (other compose windows open); "
+                     f"{'the focused one' if el else 'none focused, using the last'}")
+            return el or tos[-1]
+        _actions.wait(0.1)
+
+
+def _field_in(sel, ref, fail):
+    """The compose field sel ("subject" / "body") in ref's compose window."""
+    els = in_window(_wait_els(SEL[sel + "_field"], SEL[sel + "_text"], "textbox", config.GMAIL_COMPOSE_WAIT_S,
+                              fail), ref)
+    if not els:
+        raise _Fail(fail)
+    return els[0]
 
 
 def _field_focused(el, seconds=1.0):
@@ -796,11 +829,15 @@ def read_email(ctx, n=None, sender=None):
 @register("send_email", "Write a new email in Gmail. to = the contact's name or email address, subject = the "
                         "subject, body = what the email should say. Example: 'send an email to Ana, subject "
                         "lunch, saying see you at noon' -> to=Ana, subject=lunch, body=see you at noon. "
-                        "Fills in the email and reads it back; it's sent only if the user then says yes",
+                        "Leave subject and body empty if the user didn't say them. Fills in the email and "
+                        "reads it back; it's sent only if the user then says yes",
           {"to": {"type": "string"}, "subject": {"type": "string", "required": False},
            "body": {"type": "string", "required": False}})
 def send_email(ctx, to, subject=None, body=None):
     def run():
+        if not subject and not body:   # nothing to send: don't open a compose window for it
+            return ("Tell me what the email should say in the same sentence, like: send an email to Ana, "
+                    "subject lunch, saying see you at noon.")
         msg = _ready()
         if msg:
             return msg
@@ -812,27 +849,22 @@ def send_email(ctx, to, subject=None, body=None):
         _shell.highlight_rect(*t.rect)
         _actions.click(t)
         _shell.clear_highlight()
-        to_el = _wait_el(SEL["to_field"], SEL["to_text"], "textbox", config.GMAIL_COMPOSE_WAIT_S,
-                         "Gmail didn't open a new email.")
+        to_el = _new_to_field(_wait_els(SEL["to_field"], SEL["to_text"], "textbox", config.GMAIL_COMPOSE_WAIT_S,
+                                        "Gmail didn't open a new email."))
         addr, name = _pick_recipient(to_el, to.strip())
         _shell.clear_highlight()
         anchor = None   # a field of this compose window: still there at "yes" = still the same email
         if subject:
-            anchor = _wait_el(SEL["subject_field"], SEL["subject_text"], "textbox", config.GMAIL_COMPOSE_WAIT_S,
-                              "I can't find the subject field.")
+            anchor = _field_in("subject", to_el, "I can't find the subject field.")
             _fill(anchor, subject, "subject")
             _shell.clear_highlight()
         body_el = None
         if body:
-            anchor = body_el = _wait_el(SEL["body_field"], SEL["body_text"], "textbox",
-                                        config.GMAIL_COMPOSE_WAIT_S, "I can't find where to write the message.")
+            anchor = body_el = _field_in("body", to_el, "I can't find where to write the message.")
             _fill(body_el, body, "message", to_start=True)
             _shell.clear_highlight()
         ctx.focus.update(app="Firefox", page=_url())
         _log(f"draft to {addr!r}, subject {subject!r}, {len((body or '').split())} words; asking before sending")
-        if anchor is None:
-            who = f"{name}, {addr}" if name else addr
-            return f"The email to {who} has no subject or message, so I won't send it."
         draft = {"anchor": anchor["id"], "body_id": body_el and body_el["id"], "body": body}
         ctx.ask("send_email", lambda c, text: _confirm_send(c, text, draft))
         return draft_readback(name, addr, subject, body)
@@ -856,17 +888,20 @@ def _send(ctx, draft):
         raise _Fail("Gmail isn't open anymore, so I didn't send it.")
 
     def still_open():
-        return any(e["id"] == draft["anchor"] for sel in ("subject_field", "body_field")
-                   for e in _find(SEL[sel], SEL[sel.replace("field", "text")], "textbox"))
-    if not still_open():
+        """The anchor field (fresh rect) if this compose window is still open, else None."""
+        return next((e for sel in ("subject_field", "body_field")
+                     for e in _find(SEL[sel], SEL[sel.replace("field", "text")], "textbox")
+                     if e["id"] == draft["anchor"]), None)
+    anchor = still_open()
+    if not anchor:
         raise _Fail("I can't find that email anymore, so I didn't send it.")
     if draft["body"]:
         now = " ".join(_page.text({"id": draft["body_id"]}, inner=True).split())
         if " ".join(draft["body"].split()) not in now:
             raise _Fail("The message isn't what I read to you anymore, so I didn't send it.")
-    buttons = _find(SEL["send_button"])
+    buttons = in_window(_find(SEL["send_button"]), anchor)   # this window's Send, not another draft's
     if len(buttons) != 1:
-        _log(f"{len(buttons)} Send buttons visible")
+        _log(f"{len(buttons)} Send buttons in this compose window")
         raise _Fail("I can't tell which Send button is this email's, so I didn't send it."
                     if buttons else "I can't find the Send button, so I didn't send it.")
     t = buttons[0]["target"]

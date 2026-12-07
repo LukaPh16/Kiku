@@ -62,6 +62,17 @@ CASES = [
     ("Read the email from Ana.", call("read_email", sender="ana")),
     ("read Ana's latest email", call("read_email", sender="ana")),
     ("Open Ana's email.", call("read_email", sender="ana")),
+    # "search ... Tamar": search only, results stay on screen, nothing opened
+    ("Search email from Tamar.", call("check_email", contact="tamar")),
+    ("search my emails from Tamar", call("check_email", contact="tamar")),
+    ("Search for emails from Tamar.", call("check_email", contact="tamar")),
+    ("find emails from Tamar", call("check_email", contact="tamar")),
+    ("Search Gmail for Tamar.", call("check_email", contact="tamar")),
+    ("search my inbox for Tamar", call("check_email", contact="tamar")),
+    ("look up emails from Tamar", call("check_email", contact="tamar")),
+    ("Find Tamar's emails.", call("check_email", contact="tamar")),
+    ("search for Tamar in my email", call("check_email", contact="tamar")),
+    ("look for tamar on the page", call("ask_page", question="What does the page say about tamar?")),
     # read nth email
     ("Read the second email.", call("read_email", n=2)),
     ("read my latest email", call("read_email", n=1)),
@@ -179,6 +190,24 @@ def test_pending_question():
     assert reply == "Sorry, something went wrong while writing the email.", reply
 
 
+
+def test_llm_cant_make_up_email_text():
+    from brain.router import Router, drop_unsaid
+
+    class MadeUp:   # what qwen3:1.7b returned for "Send email to Luca."
+        available = True
+
+        def parse_intent(self, text, ctx):
+            return {"tool": "send_email", "args": {"to": "Luca", "subject": "Hello", "body": "Hello, how are you?"}}
+    r = Router(llm=MadeUp()).route("Send email to Luca.")
+    assert (r["tool"], r["args"], r["via"]) == ("send_email", {"to": "Luca"}, "llm"), r
+    said = "send an email to Ana, subject lunch, saying see you at noon"
+    r = drop_unsaid({"tool": "send_email", "args": {"to": "Ana", "subject": "Lunch", "body": "See you at noon."}}, said)
+    assert r["args"] == {"to": "Ana", "subject": "Lunch", "body": "See you at noon."}, r
+    r = drop_unsaid({"tool": "open_app", "args": {"app": "Files"}}, "open my files")   # other tools untouched
+    assert r["args"] == {"app": "Files"}
+
+
 def run_llm():
     from brain.llm import Llm
     llm = Llm()
@@ -191,7 +220,7 @@ def run_llm():
 
 if __name__ == "__main__":
     tests = [test_word_to_int, test_normalize, test_rules, test_questions_skip_intent, test_followup_uses_focus, test_memory_keeps_last_6_turns,
-             test_pending_question]
+             test_pending_question, test_llm_cant_make_up_email_text]
     failed = 0
     for t in tests:
         try:

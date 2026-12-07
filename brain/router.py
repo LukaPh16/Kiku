@@ -200,6 +200,12 @@ RULES = [
     (r"(?:check|show|list)(?: me)? (?:my )?(?:new )?(?:" + _EMAILWORD + r"|inbox)(?: from (?P<c>.+))?",
      _check_email),
     (r"(?:do i have|have i got) (?:any )?(?:new )?" + _EMAILWORD + r"(?: from (?P<c>.+))?", _check_email),
+    # "search (my) emails from Tamar", "search gmail for Tamar", "find Tamar's emails": search only, no email opened
+    (r"(?:search|find|look up|look for)(?: for)?(?: all)?(?: my| the)? (?:new |latest |recent )?(?:"
+     + _EMAILWORD + r"|inbox|gmail)(?: (?:from|by|for)) (?P<c>.+)", _check_email),
+    (r"(?:search|find|look up|look for)(?: for)? (?P<c>[a-z]+(?: [a-z]+)?)'s (?:new |latest |recent )?"
+     + _EMAILWORD, _check_email),
+    (r"(?:search|look) (?:for )?(?P<c>.+?) in (?:my )?(?:gmail|inbox|e-?mails?|mail)", _check_email),
     # plural "read (my) emails from X" / "read Ana's emails": search only, say the count (check_email)
     (r"(?:read|open|show)(?: me)? (?:all )?(?:the |my )?(?:all )?(?:new |latest |recent )?"
      r"(?:e-?mails|mails|messages) from (?P<c>.+)", _check_email),
@@ -267,6 +273,26 @@ def is_question(text):
     t = re.sub(r"^(?:please|kiku|hey|ok|okay|so)[\s,]+", "", text.lower().strip(" ,.!?"))
     return bool(_QUESTION.match(t))
 
+# Args the LLM must take from the user's words, never make up: dropped unless what was said contains them.
+# ("Send email to Luca" came back with subject "Hello" and body "Hello, how are you?".)
+_FROM_WORDS = {"send_email": ("subject", "body")}
+
+
+def _words(s):
+    return re.findall(r"[a-z0-9']+", str(s).lower())
+
+
+def drop_unsaid(r, text):
+    """Remove _FROM_WORDS args with less than 2/3 of their words in text."""
+    said = set(_words(text))
+    for k in _FROM_WORDS.get(r["tool"], ()):
+        words = _words(r["args"].get(k) or "")
+        if words and sum(w in said for w in words) < len(words) * 2 / 3:
+            _log(f"route: dropped {k}={r['args'][k]!r}, not in what was said")
+            r["args"].pop(k)
+    return r
+
+
 class Router:
     def __init__(self, llm=None, ctx=None):
         self.llm = llm
@@ -282,7 +308,7 @@ class Router:
             r = {"tool": "chat", "args": {}}
         if r is None:
             if self.llm and self.llm.available:
-                r, via = self.llm.parse_intent(text, self.ctx), "llm"
+                r, via = drop_unsaid(self.llm.parse_intent(text, self.ctx), text), "llm"
                 word = _NEEDS_WORD.get(r["tool"])
                 if any(str(v).lower() in _PRONOUNS for v in r["args"].values()):
                     _log(f"route: intent {r} has only a pronoun, asking")
