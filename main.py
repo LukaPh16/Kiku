@@ -103,8 +103,15 @@ def _start(args, closers, heard):
             set_state = lambda state: None
 
     from brain.llm import Llm
+    from brain.ollama_server import OllamaServer
     from voice.sources import LocalMic, LocalSpeaker, TextConsole
-    get_llm = _preload("llm load", Llm)
+    server = OllamaServer()   # main thread: it then dies with Kiku even on a crash
+    closers.append(("ollama", server.close))   # runs after llm.close (unload)
+
+    def load_llm():
+        server.wait_ready()
+        return Llm()
+    get_llm = _preload("llm load", load_llm)
     get_out = _preload("tts load", lambda: LocalSpeaker(play=not args.mute))
     get_src = _preload("stt + mic", lambda: TextConsole(set_state) if args.text else LocalMic(set_state))
 
@@ -156,6 +163,7 @@ def _start(args, closers, heard):
         if name == "panic":
             log("panic: stopping speech")
             out.stop()
+            router.ctx.focus["pending"] = None   # a stop is never a "yes" to a question
         elif name == "ptt":
             out.stop()   # talking over Kiku: cut it off and listen
             src.push_to_talk()
@@ -196,6 +204,8 @@ def _loop(router, src, out, actions, ov, set_state, heard):
             return
         set_state("idle")
         ov.go_home(wait=False)   # task done: back to the start spot
+        if router.ctx.focus["pending"]:
+            src.push_to_talk()   # Kiku asked something: the answer needs no wake word
 
 
 def _turn(router, command, out, actions, set_state, heard, speakable):
