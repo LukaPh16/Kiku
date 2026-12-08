@@ -26,6 +26,7 @@ def main():
     if not shell.available:
         print("[KIKU] locate_debug: kiku-shell is not running")
         return 1
+    shell.show()   # first: kiku-shell only answers the client that called Show
     if args.list or not args.name:
         print(json.dumps({"windows": shell.list_windows(), "dock": shell.dash_icons(),
                           "overview": shell.overview_state(), "monitors": shell.get_monitors()}, indent=1))
@@ -37,7 +38,6 @@ def main():
     if target is None:
         return 2
     print(f"[KIKU] locate_debug: {target}  center={tuple(round(c) for c in target.center)}")
-    shell.show()
     shell.highlight_rect(*target.rect)
     shell.hover(*target.center, 200)
     time.sleep(args.hold)

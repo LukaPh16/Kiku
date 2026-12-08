@@ -113,6 +113,8 @@ class Overlay:
             if now - self._warned_at > _RETRY_S:
                 self._warned_at = now
                 hint = " (is kiku-shell enabled?)" if "ServiceUnknown" in reply.error_name else ""
+                if reply.error_name.endswith(".NotOwner"):
+                    hint = " (another Kiku process called Show first, or this one hasn't called show())"
                 _log(f"WARNING: {member}: {reply.error_name}: {reply.body[0] if reply.body else ''}{hint}")
             return None
         return reply.body
@@ -126,8 +128,17 @@ class Overlay:
 
     @property
     def available(self):
-        """True if kiku-shell answers right now."""
-        return self.get_monitors() != []
+        """True if kiku-shell is on the bus right now. Asks the bus, not kiku-shell: kiku-shell only
+        answers the client that called show() (its owner), so call show() before anything else."""
+        return bool(self._submit(self._has_owner(), timeout=5))
+
+    async def _has_owner(self):
+        if self._bus is None:
+            return False
+        reply = await self._bus.call(Message(destination="org.freedesktop.DBus", path="/org/freedesktop/DBus",
+                                             interface="org.freedesktop.DBus", member="NameHasOwner",
+                                             signature="s", body=[config.DBUS_NAME]))
+        return reply.message_type == MessageType.METHOD_RETURN and reply.body[0]
 
     def on_hotkey(self, callback):
         """callback(name) for each Hotkey signal ("panic", "ptt"). Runs on a helper thread."""
@@ -136,12 +147,13 @@ class Overlay:
     # ---- API (mirrors org.kiku.Shell) ----
 
     def show(self):
-        """Make Kiku visible (with config.py's look). The shell hides it again on hide() or when this
-        process exits."""
+        """Make Kiku visible (with config.py's look) and make this process kiku-shell's owner: every
+        other call is refused until then, and while another process owns it. The shell hides Kiku again
+        on hide() or when this process exits (and then lets the next show() claim it)."""
         self.at = None
         self._shown = True
-        self._do("Show")
-        self.configure()
+        if self._do("Show") is not None:   # refused (NotOwner) or no kiku-shell: already logged
+            self.configure()
 
     def configure(self):
         """Send config.OVERLAY_* to kiku-shell. Captions are handled here (show_caption)."""
@@ -246,7 +258,7 @@ class Overlay:
         return bool(r and r[0])
 
     def screenshot(self):
-        """Path of a full-stage PNG in /tmp, or None."""
+        """Path of a full-stage PNG (0600, in $XDG_RUNTIME_DIR) or None. The caller deletes it."""
         r = self._do("Screenshot", ms=3000)
         return r[0] if r else None
 

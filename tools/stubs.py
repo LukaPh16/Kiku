@@ -1,5 +1,5 @@
 """Stub tools: print their args. The rest are real now (see tools/): open_app, open_website,
-the page reader, gmail (check_email, read_email, back) and close.
+the page reader, gmail (check_email, read_email, send_email, back) and close.
 """
 from tools.registry import register
 

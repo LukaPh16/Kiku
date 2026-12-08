@@ -135,42 +135,85 @@ function reply(invocation, promise, signature = null) {
         e => invocation.return_dbus_error(`${ERROR}.Failed`, String(e)));
 }
 
+// Only the client that called Show (the owner) may use the API, so other processes on the session bus
+// can't type, click, launch apps or take screenshots through it. GJS only passes the invocation (and so
+// the caller) to *Async methods, so every method is exposed here as one, checked, then passed on.
+function ownerOnly(service) {
+    const guard = {};
+    for (const {name, out_args: outArgs} of Gio.DBusInterfaceInfo.new_for_xml(IFACE).methods) {
+        const sig = outArgs.map(a => a.signature).join('');
+        guard[`${name}Async`] = (params, inv) => {
+            const sender = inv.get_sender();
+            if (!service.allows(name, sender)) {
+                console.warn(`[KIKU] ${name} from ${sender} refused: not the owner`);
+                inv.return_dbus_error(`${ERROR}.NotOwner`, `${BUS_NAME} is in use by another client (call Show first)`);
+                return;
+            }
+            if (service[`${name}Async`]) {
+                service[`${name}Async`](params, inv);
+                return;
+            }
+            let v;
+            try {
+                v = service[name](...params);
+            } catch (e) {
+                inv.return_dbus_error(`${ERROR}.Failed`, String(e));
+                return;
+            }
+            inv.return_value(sig ? new GLib.Variant(`(${sig})`, outArgs.length === 1 ? [v] : v) : null);
+        };
+    }
+    return guard;
+}
+
 class Service {
     constructor(overlay, input, onAbort) {
         this._o = overlay;
         this._in = input;
         this._onAbort = onAbort;
-        this._watchId = 0;   // watches the client that called Show
+        this._owner = null;   // unique bus name of the client that called Show
+        this._watchId = 0;   // watches the owner
     }
 
-    // Show Kiku. It hides again on Hide or when the calling process leaves the bus (exit/crash).
+    // Show claims the API when nobody holds it (or again by the owner); everything else needs the owner.
+    allows(method, sender) {
+        if (method === 'Show')
+            return !this._owner || this._owner === sender;
+        return sender === this._owner;
+    }
+
+    // Show Kiku and make the caller the owner. Kiku hides on Hide; the owner keeps the API until its
+    // process leaves the bus (exit/crash), then Kiku hides and the next Show can claim it.
     ShowAsync(_params, inv) {
-        this._unwatch();
         const sender = inv.get_sender();
-        this._watchId = Gio.bus_watch_name_on_connection(Gio.DBus.session, sender,
-            Gio.BusNameWatcherFlags.NONE, null, () => {
-                console.log(`[KIKU] client ${sender} left; hiding`);
-                this._unwatch();
-                this._o.hide();
-            });
+        if (sender !== this._owner) {
+            this._owner = sender;
+            this._watchId = Gio.bus_watch_name_on_connection(Gio.DBus.session, sender,
+                Gio.BusNameWatcherFlags.NONE, null, () => {
+                    console.log(`[KIKU] client ${sender} left; hiding`);
+                    this._release();
+                    this._o.hide();
+                });
+            console.log(`[KIKU] client ${sender} owns the API`);
+        }
         this._o.show();
         inv.return_value(null);
     }
 
     Hide() {
-        this._unwatch();
         this._o.hide();
     }
 
-    _unwatch() {
+    _release() {
         if (this._watchId) {
             Gio.bus_unwatch_name(this._watchId);
             this._watchId = 0;
         }
+        this._owner = null;
     }
 
     destroy() {
-        this._unwatch();
+        this._release();
     }
 
     MoveToAsync([x, y], inv) {
@@ -309,7 +352,7 @@ export default class KikuShellExtension extends Extension {
         this._input = new Input();
 
         this._service = new Service(this._overlay, this._input, () => this._abort());
-        this._dbus = Gio.DBusExportedObject.wrapJSObject(IFACE, this._service);
+        this._dbus = Gio.DBusExportedObject.wrapJSObject(IFACE, ownerOnly(this._service));
         this._dbus.export(Gio.DBus.session, OBJECT_PATH);
         this._ownerId = Gio.bus_own_name(Gio.BusType.SESSION, BUS_NAME, Gio.BusNameOwnerFlags.NONE,
             null,

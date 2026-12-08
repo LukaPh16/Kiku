@@ -48,7 +48,13 @@ class Llm:
                     _log("Ollama is up now")
 
     def close(self):
+        """Stop keep-warm and unload the model now (keep_alive would hold it in RAM for 30 min)."""
         self._closed.set()
+        try:
+            self.client.generate(model=config.LLM_MODEL, keep_alive=0)
+            _log(f"{config.LLM_MODEL} unloaded")
+        except Exception as e:
+            _log(f"unload skipped ({e!r})")
 
     def _chat(self, messages, max_tokens, temperature, fmt=None, stage="llm"):
         self._last_use = time.monotonic()

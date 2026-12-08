@@ -89,6 +89,10 @@ CASES = [
     ("never mind", call("stop")),
     ("Go back.", call("back")),
     ("previous page", call("back")),
+    ("back", call("back")),
+    ("go back", call("back")),
+    ("go back a page", call("back")),
+    ("go to the previous page", call("back")),
     ("Close.", call("close")),
     ("close this window", call("close")),
     ("Close the tab.", call("close", target="tab")),
@@ -108,6 +112,22 @@ NO_RULE = [
     "What time is it?",
     "Quit Firefox.",                  # an app, not Kiku: goes to the LLM (close)
 ]
+
+
+# Start with "back" but aren't "go back": must not route to back.
+NOT_BACK = [
+    "back up my files",
+    "background music",
+    "back off",
+    "go back to github",
+    "back to the drawing board",
+]
+
+
+def test_not_back():
+    for phrase in NOT_BACK:
+        got = match_rules(phrase, Context())
+        assert not got or got["tool"] != "back", (phrase, got)
 
 
 def test_word_to_int():
@@ -219,7 +239,7 @@ def run_llm():
 
 
 if __name__ == "__main__":
-    tests = [test_word_to_int, test_normalize, test_rules, test_questions_skip_intent, test_followup_uses_focus, test_memory_keeps_last_6_turns,
+    tests = [test_word_to_int, test_normalize, test_rules, test_not_back, test_questions_skip_intent, test_followup_uses_focus, test_memory_keeps_last_6_turns,
              test_pending_question, test_llm_cant_make_up_email_text]
     failed = 0
     for t in tests:

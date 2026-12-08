@@ -225,7 +225,8 @@ RULES = [
     (r"(?:open|launch|start|fire up|bring up|pull up)(?: up)? (?P<x>.+?)"
      r"(?P<kind> app| application| website| site| page)?", _open),
 ]
-RULES = [(re.compile(p + "$"), fn) for p, fn in RULES]
+# Wrap each pattern so "$" applies to every top-level "|" option, not just the last one.
+RULES = [(re.compile(f"(?:{p})$"), fn) for p, fn in RULES]
 
 
 def match_rules(text, ctx):

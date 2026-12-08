@@ -4,6 +4,7 @@ Order: 1) kiku-shell data (windows, dock icons), 2) AT-SPI inside a window (elem
 relative to the window + the window's frame from ListWindows), 3) OCR on a Screenshot, 4) None.
 Never guesses: weak matches are rejected and every miss is logged with what was tried.
 """
+import os
 import re
 import time
 from dataclasses import dataclass, field
@@ -183,6 +184,15 @@ class Locator:
         if not path:
             _log("OCR: screenshot failed")
             return None
+        try:
+            return self._ocr_file(path, name, region)
+        finally:   # always delete the screenshot, even if OCR raises
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
+    def _ocr_file(self, path, name, region):
         import cv2
         img = cv2.imread(path)
         if img is None:
@@ -210,11 +220,6 @@ class Locator:
             s = text_score(name, text)
             if s >= config.APP_MATCH_MIN and (best is None or s > best[0]):
                 best = (s, text, box)
-        try:
-            import os
-            os.remove(path)
-        except OSError:
-            pass
         if not best:
             _log(f"OCR: no {name!r} on screen")
             return None

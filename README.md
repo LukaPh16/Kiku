@@ -45,6 +45,26 @@ Ollama is already installed (`/usr/local/bin/ollama`). If not: `curl -fsSL https
 ollama pull qwen3:1.7b
 ```
 
+Kiku runs Ollama only while `./main.py` runs: it starts `ollama serve` itself (models from `OLLAMA_MODELS`, log in `~/.cache/kiku/ollama.log`) and stops it on exit, even on a crash. Turn off the always-on system service once (Ollama's installer may turn it back on after an upgrade):
+
+```sh
+sudo systemctl disable --now ollama
+```
+
+To pull a new model while Kiku is off: `sudo systemctl start ollama`, `ollama pull ...`, then `sudo systemctl stop ollama`.
+
+Kiku's `ollama serve` runs as you but uses the system install's models (`OLLAMA_MODELS` in `config.py`,
+`/usr/share/ollama/.ollama/models`). `/usr/share/ollama` is only open to the `ollama` group, so add yourself
+once, then log out and back in:
+
+```sh
+sudo usermod -aG ollama $USER
+```
+
+If Ollama already answers at `OLLAMA_HOST` when Kiku starts (the service is still on), Kiku uses it and
+leaves it running; it only unloads the model on exit. `OLLAMA_MANAGE = False` in `config.py` turns off
+starting and stopping `ollama serve`.
+
 ### TTS voice
 
 TTS is Kyutai Pocket TTS with the built-in `eve` voice (`TTS_VOICE` in `config.py`). `requirements.txt` pulls the CPU-only PyTorch build. The model downloads itself from Hugging Face on first use.
@@ -58,6 +78,11 @@ The faster-whisper `base.en` model downloads itself on first use (~150 MB).
 ```
 
 The extension loads at login but keeps Kiku hidden until `./kiku.py` (or any client) calls `Show`. It hides again on `Hide` or when that process exits.
+
+The process that calls `Show` first owns kiku-shell's D-Bus API: every other call from any other process
+(typing, clicking, screenshots, window lists, ...) gets `org.kiku.Shell.Error.NotOwner`, and so does `Show`.
+When the owner exits, the next `Show` can claim it. Only one Kiku client (`./main.py`, `./kiku.py`,
+`demo_overlay.py`, `control.locate_debug`, `browser.debug`) can run at a time. Hotkey signals still reach everyone.
 
 `./main.py` quits on Ctrl+C or "Kiku, quit" (also "exit", "shut down", "goodbye"). It stops any running
 action first, then closes the mic, speaker, Firefox bridge and overlay. A second Ctrl+C quits without waiting.
@@ -193,6 +218,25 @@ the terminal running Kiku: with `--text` it acts on the topmost other window.
 Kiku focuses Firefox (opening it if needed), moves to the address bar, presses Ctrl+L, types the site visibly,
 presses Enter and waits for the page to load through the bridge. Without the extension it still types the
 site, but it can't tell when the page has loaded. Spoken names map to URLs through `KNOWN_SITES` in `config.py`.
+
+## Gmail
+
+Kiku uses Gmail in Firefox through the bridge (no Gmail API), so Firefox must be signed in to Gmail and the
+extension connected. It switches to an open Gmail tab, or opens one in a new tab. Try with `./main.py --text`:
+
+- Check and search: "check my email" reads the newest inbox rows. "Did Ana email me?", "search emails from
+  Tamar" or "read emails from Ana" type `from:...` into Gmail's search box and say how many were found. The
+  results stay on screen.
+- Read: "read the second one", "read the email from Ana" or "open Ana's email" open it. A short email is
+  read out and a long one is summarized. "Go back" returns to the list. Opening an email marks it read.
+- Send: "send an email to Ana, subject lunch, saying see you at noon" opens Compose, picks Ana from the
+  first contact suggestion, fills in the subject and message, then reads the draft back and asks "Should I
+  send it?". Only "yes", "send" or "send it" clicks Send. Anything else, no answer within
+  `PENDING_TIMEOUT_S`, or the panic key leaves it unsent. Kiku never makes up a subject or message you
+  didn't say.
+
+Kiku never deletes, archives or marks emails. Selectors are in `tools/gmail.py`
+(`venv/bin/python -m tests.test_gmail`).
 
 ## Developing the GNOME Shell extension (Wayland)
 

@@ -43,6 +43,7 @@ def main():
     if not ov.available:
         log("kiku-shell is not running")
         return 1
+    ov.show()   # first: kiku-shell only answers the client that called Show
     bridge = Bridge()
     if not bridge.start():
         return 1

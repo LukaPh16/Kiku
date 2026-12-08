@@ -58,7 +58,7 @@ APP_ALIASES = {
 # Brain (Ollama)
 OLLAMA_HOST = "http://127.0.0.1:11434"
 # Kiku starts `ollama serve` itself if nothing answers at OLLAMA_HOST and stops it on exit,
-# so nothing stays in RAM when Kiku is off (disable the system service: see README).
+# so nothing stays in RAM when Kiku is off (disable the system service: README, "Ollama model").
 OLLAMA_MANAGE = True
 OLLAMA_BIN = "ollama"
 OLLAMA_MODELS = "/usr/share/ollama/.ollama/models"   # where the system install keeps models (needs group ollama)
@@ -128,11 +128,6 @@ TTS_VOICE = "eve"
 TTS_LANGUAGE = None          # None = default English model
 SPEAKER_DEVICE = None        # sounddevice output device; None = system default
 
-# I/O source: "local" (laptop mic + speaker) or "remote" (Jetson FRIDAY over net/)
-IO_SOURCE = "local"
-REMOTE_HOST = "0.0.0.0"
-REMOTE_PORT = 8765
-
 # Firefox bridge (browser/): the WebExtension connects to this WebSocket and must send the token.
 # The token is made once and kept in secrets/browser_token; paste it into the extension's options.
 BROWSER_HOST = "127.0.0.1"
@@ -174,7 +169,8 @@ PAGE_CONNECT_WAIT_S = 3.0        # extension not connected yet (just started): w
 SCAN_LINE_MS = 220               # text selection steps one visual line this often while thinking
 SCAN_RECT_MS = 900               # fallback scan line sweep (when selection fails)
 
-# Gmail (tools/gmail.py): read only, through the Firefox bridge. Selectors live in tools/gmail.py.
+# Gmail (tools/gmail.py), through the Firefox bridge: check, search and read emails, and send_email
+# (fills a draft, reads it back, sends only on "yes" / "send" / "send it"). Selectors live in tools/gmail.py.
 GMAIL_HOST = "mail.google.com"
 GMAIL_READY_WAIT_S = 12.0        # after opening Gmail, wait this long for its search box
 GMAIL_RESULTS_WAIT_S = 8.0       # after Enter, wait this long for search results

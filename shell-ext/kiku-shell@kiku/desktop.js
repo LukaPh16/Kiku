@@ -152,15 +152,22 @@ export function launchApp(appId) {
     return true;
 }
 
-// Full-stage PNG in /tmp, no portal and no flash. Image px may differ from stage px (scaling).
+// Full-stage PNG, no portal and no flash. Image px may differ from stage px (scaling).
+// Private file (0600) in $XDG_RUNTIME_DIR (only this user can enter it), else in /tmp. The client deletes it.
 export async function screenshot() {
-    const path = GLib.build_filenamev([GLib.get_tmp_dir(), `kiku-shot-${GLib.get_monotonic_time()}.png`]);
+    let dir = GLib.get_user_runtime_dir();
+    if (!dir || !GLib.file_test(dir, GLib.FileTest.IS_DIR))
+        dir = GLib.get_tmp_dir();
+    const path = GLib.build_filenamev([dir, `kiku-shot-${GLib.get_monotonic_time()}.png`]);
     const file = Gio.File.new_for_path(path);
-    const stream = file.replace(null, false, Gio.FileCreateFlags.NONE, null);
+    const stream = file.create(Gio.FileCreateFlags.PRIVATE, null);
     try {
         await new Shell.Screenshot().screenshot(false, stream);
-    } finally {
+    } catch (e) {
         stream.close(null);
+        file.delete(null);   // don't leave an empty file behind
+        throw e;
     }
+    stream.close(null);
     return path;
 }
